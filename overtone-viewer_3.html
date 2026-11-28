@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>倍音ビューア</title>
+<style>
+:root{--bg:#f6f4ef;--fg:#222;--mut:#6b6b6b;--card:#fff;--ac:#b4472b;--bd:#ddd;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17171a;--fg:#eee;--mut:#9a9a9a;--card:#222226;--ac:#e0745a;--bd:#38383d;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#17171a;--fg:#eee;--mut:#9a9a9a;--card:#222226;--ac:#e0745a;--bd:#38383d;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 "Hiragino Sans","Yu Gothic",sans-serif}
+main{max-width:560px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.3rem;margin:0 0 4px}
+.sub{color:var(--mut);font-size:.9rem;margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px 16px;margin:12px 0}
+.card h2{font-size:1rem;margin:0 0 8px}
+label{display:flex;justify-content:space-between;gap:8px;font-size:.9rem;margin-top:8px}
+input[type=range]{width:100%}
+select,input[type=number]{font:inherit;padding:6px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);width:48%}
+button{font:inherit;padding:10px 16px;border-radius:10px;border:1px solid var(--ac);background:var(--ac);color:#fff;cursor:pointer;margin:4px 6px 4px 0}
+button.off{background:transparent;color:var(--ac)}
+.seg{display:flex;flex-wrap:wrap}
+.warn{font-size:.85rem;color:var(--mut)}
+#hz{font-variant-numeric:tabular-nums;color:var(--mut);font-size:.85rem}
+#msg{color:var(--ac);font-size:.9rem;min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+<h1>倍音ビューア</h1>
+<p class="sub">基音を削って、倍音を前に出す。原音との割合を動かして耳を慣らします。</p>
+
+<div class="card">
+<h2>① 基準音</h2>
+<select id="note"></select>
+<input id="f0" type="number" min="50" max="1500" step="0.1">
+<div><button id="tone" class="off">基準音を鳴らす</button></div>
+<div id="hz"></div>
+</div>
+
+<div class="card">
+<h2>② 倍音フィルター</h2>
+<div class="seg" id="seg"><button data-m="all">全部</button><button data-m="2" class="off">2倍だけ</button><button data-m="3" class="off">3倍だけ</button><button data-m="4" class="off">4倍だけ</button><button data-m="23" class="off">2〜3倍</button></div>
+<label><span>ハイパスの切れ目</span><span id="cutv"></span></label>
+<input id="cut" type="range" min="50" max="6000" step="1">
+<label><span><input id="auto" type="checkbox" checked> 基音×1.5に自動で合わせる</span></label>
+<label><span>ローパスの切れ目(高い倍音をカット)</span><span id="lpv"></span></label>
+<input id="lp" type="range" min="100" max="12000" step="1">
+<label><span><input id="lpauto" type="checkbox" checked> 倍音の位置に自動で合わせる</span></label>
+<label><span>原音 ⇄ 倍音だけ</span><span id="mixv"></span></label>
+<input id="mix" type="range" min="0" max="100" value="100">
+<label><span>倍音の音量ブースト</span><span id="gv"></span></label>
+<input id="gain" type="range" min="0" max="24" value="0">
+</div>
+
+<div class="card">
+<h2>③ 楽器の音を入れる</h2>
+<button id="mic">マイクを開始</button>
+<div id="msg"></div>
+<p class="warn">有線イヤホンで使ってください。スピーカーだとハウリングします。</p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let ctx,osc,oscGain,hp1,hp2,lp1,lp2,lp3,lp4,dry,wet,master,stream,micSrc,mode="all";
+const names=["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"];
+const freqOf=m=>440*Math.pow(2,(m-69)/12);
+for(let m=48;m<=81;m++){const o=document.createElement("option");o.value=freqOf(m).toFixed(2);o.textContent=names[m%12]+(Math.floor(m/12)-1);if(m===69)o.selected=true;$("note").appendChild(o)}
+$("f0").value=440;
+
+function build(){
+ if(ctx)return;
+ ctx=new (window.AudioContext||window.webkitAudioContext)();
+ master=ctx.createGain();const lim=ctx.createDynamicsCompressor();lim.threshold.value=-6;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.003;lim.release.value=0.1;master.connect(lim);lim.connect(ctx.destination);
+ hp1=ctx.createBiquadFilter();hp2=ctx.createBiquadFilter();
+ hp1.type=hp2.type="highpass";hp1.Q.value=hp2.Q.value=0.7;
+ lp1=ctx.createBiquadFilter();lp2=ctx.createBiquadFilter();lp3=ctx.createBiquadFilter();lp4=ctx.createBiquadFilter();
+ [lp1,lp2,lp3,lp4].forEach(n=>{n.type="lowpass";n.Q.value=0.7});
+ dry=ctx.createGain();wet=ctx.createGain();
+ hp1.connect(hp2);hp2.connect(lp1);lp1.connect(lp2);lp2.connect(lp3);lp3.connect(lp4);lp4.connect(wet);wet.connect(master);dry.connect(master);
+ oscGain=ctx.createGain();oscGain.gain.value=0.15;oscGain.connect(master);
+ update();
+}
+function update(){
+ const f=parseFloat($("f0").value)||440;
+ if($("auto").checked||mode!=="all")$("cut").value=Math.min(6000,Math.max(50,Math.round(f*({"3":2.5,"4":3.5}[mode]||1.5))));
+ const c=parseFloat($("cut").value);
+ if($("lpauto").checked){const hv={all:12000,"2":f*2.3,"3":f*3.3,"4":f*4.3,"23":f*3.3}[mode];$("lp").value=Math.min(12000,Math.max(100,Math.round(hv)))}
+ const hi=parseFloat($("lp").value);
+ const lpf=($("lpauto").checked&&mode==="all")?20000:hi;
+ $("lpv").textContent=lpf>=20000?"なし":Math.round(hi)+" Hz";
+ $("cut").disabled=mode!=="all";
+ $("cutv").textContent=c+" Hz";
+ const b=$("mix").value/100;
+ $("mixv").textContent=b===1?"倍音だけ":b===0?"原音":Math.round(b*100)+"% 倍音";
+ $("hz").textContent="基音 "+f.toFixed(1)+" Hz ／ 2倍 "+(f*2).toFixed(1)+" ／ 3倍 "+(f*3).toFixed(1)+" ／ 4倍 "+(f*4).toFixed(1)+" ／ 5倍 "+(f*5).toFixed(1);
+ $("gv").textContent="+"+$("gain").value+" dB";
+ if(!ctx)return;
+ hp1.frequency.value=hp2.frequency.value=c;
+ [lp1,lp2,lp3,lp4].forEach(n=>n.frequency.value=Math.min(lpf,ctx.sampleRate/2-100));
+ wet.gain.value=b*Math.pow(10,$("gain").value/20);dry.gain.value=1-b;
+ if(osc)osc.frequency.value=f;
+}
+$("seg").onclick=e=>{const b=e.target.closest("button");if(!b)return;mode=b.dataset.m;[...$("seg").children].forEach(x=>x.classList.toggle("off",x!==b));update()};
+$("note").onchange=()=>{$("f0").value=$("note").value;update()};
+["f0","cut","mix","gain","auto","lpauto"].forEach(i=>$(i).oninput=update);
+$("cut").oninput=()=>{$("auto").checked=false;update()};
+$("lp").oninput=()=>{$("lpauto").checked=false;update()};
+
+$("tone").onclick=()=>{
+ build();ctx.resume();
+ if(osc){osc.stop();osc.disconnect();osc=null;$("tone").textContent="基準音を鳴らす";$("tone").classList.add("off");return}
+ osc=ctx.createOscillator();osc.type="sine";osc.frequency.value=parseFloat($("f0").value)||440;
+ osc.connect(oscGain);osc.start();
+ $("tone").textContent="基準音を止める";$("tone").classList.remove("off");
+};
+$("mic").onclick=async()=>{
+ build();await ctx.resume();
+ if(stream){stream.getTracks().forEach(t=>t.stop());micSrc.disconnect();stream=null;$("mic").textContent="マイクを開始";$("mic").classList.remove("off");$("msg").textContent="";return}
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  micSrc=ctx.createMediaStreamSource(stream);
+  micSrc.connect(dry);micSrc.connect(hp1);
+  $("mic").textContent="マイクを止める";$("mic").classList.add("off");$("msg").textContent="";
+ }catch(e){
+  $("msg").textContent="マイクを使えませんでした。ブラウザの許可設定を確認してください。";
+ }
+};
+update();
+</script>
+</body>
+</html>
